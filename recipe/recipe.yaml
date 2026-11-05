@@ -43,7 +43,9 @@ requirements:
   build:
     - make
     - if: not win
-      then: ${{ compiler("c") }}
+      then:
+        - ${{ compiler("c") }}
+        - ${{ stdlib("c") }}
 
 about:
   homepage: https://github.com/KxSystems/fusionx

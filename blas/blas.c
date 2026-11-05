@@ -55,8 +55,10 @@ FNS_L3
 
 #define CHECK_MATRIX_TYPE(x,tn) \
     P(x->t != 0, krr(#x" type")); \
+    P(x->n == 0 || kK(x)[0]->n == 0, krr(#x" is empty")); \
     for (size_t i = 0; i < x->n; i++) { \
         P(kK(x)[i]->t != tn, krr(#x" values are not all of type "STRINGIFY(tn)"h")) \
+        P(kK(x)[i]->n != kK(x)[0]->n, krr(#x" rows are not all the same length")) \
     }
 
 #define CHECK_TYPE(x, tn) P(x->t != tn, krr(#x" type not "STRINGIFY(tn)"h"))
@@ -65,8 +67,10 @@ FNS_L3
 #define CHECK_FLOAT_ATOM(x) CHECK_TYPE(x,-KF)
 #define CHECK_FLOAT_MATRIX(x) CHECK_MATRIX_TYPE(x,KF)
 
-#define CHECK_SAME_LENGTH(x,y) P(x->n != x->n, krr(#x" and "#y" are not the same length"))
+#define CHECK_SAME_LENGTH(x,y) P(x->n != y->n, krr(#x" and "#y" are not the same length"))
 #define CHECK_LENGTH(x,l) P(x->n != l, krr(#x"'s length is not "#l))
+
+#define CHECK_SQUARE(x) P(x->n != kK(x)[0]->n, krr(#x" is not square"))
 
 #define IS_NULL(x) (x->t == 101 && x->g == 0)
 #define IS_DICT(x) (x->t == XD)
@@ -161,74 +165,60 @@ ZF* transpose_matrix(double* arr, int64_t m, int64_t n) {
     return transposed;
 }
 
-// Find the index of a key in a KDB/Q dictionary
-Z int64_t find_key(K keys, S key) {
+// An option understood by a function taking a params dictionary:
+// key name, expected atom type ('f' float, 'c' char, 'j' long) and where to store the value
+typedef struct { const char* key; char type; void* out; } OPT;
+
+// Type of element i of dictionary values v as a K atom type (negative); 0 if it is not an atom
+Z int opt_atype(K v, int64_t i) {
+    if (v->t == 0) { K e = kK(v)[i]; return e->t < 0 ? e->t : 0; }
+    return v->t > 0 && v->t < 20 ? -v->t : 0;
+}
+
+// Read the options in params into spec. Keys that are absent keep the value already in *out.
+// Unknown keys, duplicate keys and values of the wrong type are errors. Returns 1 if ok,
+// otherwise 0 with the message in err. A null params (::) is ok and leaves the defaults.
+Z int parse_opts(K params, OPT* spec, int ns, char* err, size_t en) {
+    if (!IS_DICT(params)) return 1;
+    K keys = kK(params)[0], vals = kK(params)[1];
+    char seen[16] = {0};
     for (int64_t i = 0; i < keys->n; i++) {
-        if (!strcmp(kS(keys)[i], key)) return i;
+        int j = 0;
+        while (j < ns && strcmp(spec[j].key, kS(keys)[i])) j++;
+        if (j == ns) { snprintf(err, en, "unknown option `%s", kS(keys)[i]); return 0; }
+        if (seen[j]++) { snprintf(err, en, "duplicate option `%s", spec[j].key); return 0; }
+        int t = opt_atype(vals, i);
+        K e = vals->t == 0 ? kK(vals)[i] : NULL;
+        switch (spec[j].type) {
+        case 'f':
+            if (t != -KF) goto bad;
+            *(double*)spec[j].out = e ? e->f : kF(vals)[i];
+            break;
+        case 'c':
+            if (t != -KC) goto bad;
+            *(char*)spec[j].out = e ? (char)e->g : (char)kC(vals)[i];
+            break;
+        default:
+            if (t == -KJ) *(int64_t*)spec[j].out = e ? e->j : kJ(vals)[i];
+            else if (t == -KI) *(int64_t*)spec[j].out = e ? e->i : kI(vals)[i];
+            else goto bad;
+        }
+        continue;
+    bad:
+        snprintf(err, en, "%s type not %dh", spec[j].key, spec[j].type == 'f' ? -KF : spec[j].type == 'c' ? -KC : -KJ);
+        return 0;
     }
-    return -1;  // Key not found
+    return 1;
 }
 
-// Get a double value from a KDB/Q dictionary
-ZF get_double_value(K params, char* key, double default_value) {
-    K keys = kK(params)[0];
-    K values = kK(params)[1];
-    int64_t idx = find_key(keys, key);
-    if (idx < 0 || idx >= keys->n) goto end;
-    if (values->t == KF) {
-        return kF(values)[idx];
-    }
-    if (values->t == 0) {
-        K value = kK(values)[idx];
-        if (value->t == -KF) {
-            return value->f;
-        } else goto end;
-    }
+#define PARSE_OPTS(params, ...) { \
+    OPT o_[] = {__VA_ARGS__}; char e_[96]; \
+    if (!parse_opts(params, o_, sizeof(o_)/sizeof(*o_), e_, sizeof(e_))) return krr(e_); }
 
-end:
-    printf("using default value %f for %s\n", default_value, key);
-    return default_value;
-}
-
-// Get a character value from a KDB/Q dictionary
-ZC get_char_value(K params, char* key, char default_value) {
-    K keys = kK(params)[0];
-    K values = kK(params)[1];
-    int64_t idx = find_key(keys, key);
-    if (idx < 0 || idx >= keys->n) goto end;
-    if (values->t == KC) {
-        return kC(values)[idx];
-    }
-    if (values->t == 0) {
-        K value = kK(values)[idx];
-        if (value->t == -KC) {
-            return value->g;
-        } else goto end;
-    }
-end:
-    printf("using default value %c for %s\n", default_value, key);
-    return default_value;
-}
-
-// Get an integer value from a KDB/Q dictionary
-Z int64_t get_int_value(K params, char* key, int64_t default_value) {
-    K keys = kK(params)[0];
-    K values = kK(params)[1];
-    int64_t idx = find_key(keys, key);
-    if (idx < 0 || idx >= keys->n) goto end;
-    if (values->t == KI) {
-        return kI(values)[idx];
-    }
-    if (values->t == 0) {
-        K value = kK(values)[idx];
-        if (value->t == -KI) {
-            return value->i;
-        } else goto end;
-    }
-end:
-    printf("using default value %ld for %s\n", default_value, key);
-    return default_value;
-}
+// Upper-case a char option and check it is one of set
+#define CHECK_CHOICE(v, set, name) { v = toupper((unsigned char)v); P(!v || !strchr(set, v), krr("invalid " name)) }
+// Transpose options: for real data C (conjugate transpose) is the same as T
+#define CHECK_TRANS(v, name) { CHECK_CHOICE(v, "NTC", name) if (v == 'C') v = 'T'; }
 
 /* LEVEL 1 OPENBLAS FUNCTIONS */
 
@@ -246,13 +236,16 @@ ZK z_daxpy(K x_vec, K y_vec, K alpha) {
     CHECK_FLOAT_ARRAY(x_vec)
     CHECK_FLOAT_ARRAY(y_vec)
     CHECK_SAME_LENGTH(x_vec, y_vec)
+    CHECK_FLOAT_ATOM(alpha)
     int64_t n = x_vec->n;
     int64_t incx = 1, incy = 1;
     double alpha_val = alpha->f;
     double* result = malloc(n * sizeof(double));
+    if (!result) return krr("memory");
     memcpy(result, kF(y_vec), n * sizeof(double));
     daxpy_(&n, &alpha_val, kF(x_vec), &incx, result, &incy);
     K r = ktn(KF, n);
+    if (!r) { free(result); return krr("memory"); }
     memcpy(kF(r), result, n * sizeof(double));
     free(result);
     return r;
@@ -366,6 +359,7 @@ ZK z_dscal(K alpha, K x_vec) {
     int64_t incx = 1;
     double alpha_val = alpha->f;
     K result = ktn(KF, n);
+    if (!result) return krr("memory");
     memcpy(kF(result), kF(x_vec), n * sizeof(double));
     dscal_(&n, &alpha_val, kF(result), &incx);
     return result;
@@ -404,23 +398,17 @@ ZK z_dgemv(K matr, K x_vec, K y_vec, K params) {
     double alpha = 1.0;
     double beta = 1.0;
     char trans = 'N';
-    if IS_DICT(params) {
-        alpha = get_double_value(params, "alpha", 1.0);
-        beta = get_double_value(params, "beta", 1.0);
-        trans = toupper((unsigned char)get_char_value(params, "trans", 'N'));
-    } else {
-        printf("using default values alpha=%f,beta=%f,trans=%c\n",alpha,beta,trans);
-    }
+    PARSE_OPTS(params, {"alpha",'f',&alpha}, {"beta",'f',&beta}, {"trans",'c',&trans})
+    CHECK_TRANS(trans, "trans")
 
     int64_t m = matr->n;
     int64_t n = kK(matr)[0]->n;
     int64_t incx = 1, incy = 1;
 
-    P(trans!='N' && trans!='T' && trans!='C', krr("trans value"))
     P(trans=='N' && x_vec->n<n, krr("x length"))
     P(trans!='N' && x_vec->n<m, krr("x length"))
     P(trans=='N' && y_vec->n<m, krr("y length"))
-    P(trans!='N' && x_vec->n<n, krr("y length"))
+    P(trans!='N' && y_vec->n<n, krr("y length"))
 
     double* a_arr = malloc(m * n * sizeof(double));
     if (!a_arr) return krr("memory");
@@ -459,26 +447,20 @@ ZK z_dgbmv(K matr, K x_vec, K y_vec, K params) {
     char trans = 'N';
     int64_t kl = 1;
     int64_t ku = 1;
-    if IS_DICT(params) {
-        alpha = get_double_value(params, "alpha", 1.0);
-        beta = get_double_value(params, "beta", 1.0);
-        trans = toupper((unsigned char)get_char_value(params, "trans", 'N'));
-        kl = get_int_value(params, "kl", 1);
-        ku = get_int_value(params, "ku", 1);
-    } else {
-        printf("using default values alpha=%f,beta=%f,trans=%c\n,kl=%ld,ku=%ld",alpha,beta,trans,kl,ku);
-    }
+    PARSE_OPTS(params, {"alpha",'f',&alpha}, {"beta",'f',&beta}, {"trans",'c',&trans}, {"kl",'j',&kl}, {"ku",'j',&ku})
+    CHECK_TRANS(trans, "trans")
+    P(kl < 0, krr("invalid kl"))
+    P(ku < 0, krr("invalid ku"))
 
     int64_t m = matr->n;
     int64_t n = kK(matr)[0]->n;
     int64_t incx = 1, incy = 1;
     int64_t ldab = 2 * kl + ku + 1;
 
-    P(trans!='N' && trans!='T' && trans!='C', krr("trans value"))
     P(trans=='N' && x_vec->n<n, krr("x length"))
     P(trans!='N' && x_vec->n<m, krr("x length"))
     P(trans=='N' && y_vec->n<m, krr("y length"))
-    P(trans!='N' && x_vec->n<n, krr("y length"))
+    P(trans!='N' && y_vec->n<n, krr("y length"))
 
     double* ab_arr = malloc(ldab * n * sizeof(double));
     if (!ab_arr) return krr("memory");
@@ -512,6 +494,7 @@ ZK z_dgbmv(K matr, K x_vec, K y_vec, K params) {
 // Symmetric matrix-vector multiplication
 ZK z_dsymv(K matr, K x_vec, K y_vec, K params) {
     CHECK_FLOAT_MATRIX(matr)
+    CHECK_SQUARE(matr)
     CHECK_FLOAT_ARRAY(x_vec)
     CHECK_FLOAT_ARRAY(y_vec)
     CHECK_DICT_OR_NULL(params)
@@ -520,13 +503,8 @@ ZK z_dsymv(K matr, K x_vec, K y_vec, K params) {
     double alpha = 1.0;
     double beta = 1.0;
     char uplo = 'U';
-    if IS_DICT(params) {
-        alpha = get_double_value(params, "alpha", 1.0);
-        beta = get_double_value(params, "beta", 1.0);
-        uplo = toupper((unsigned char)get_char_value(params, "uplo", 'U'));
-    } else {
-        printf("using default values alpha=%f,beta=%f,uplo=%c\n",alpha,beta,uplo);
-    }
+    PARSE_OPTS(params, {"alpha",'f',&alpha}, {"beta",'f',&beta}, {"uplo",'c',&uplo})
+    CHECK_CHOICE(uplo, "UL", "uplo")
 
     int64_t n = matr->n;
     int64_t incx = 1, incy = 1;
@@ -562,18 +540,16 @@ ZK z_dsbmv(K matr, K x_vec, K y_vec, K params) {
     double beta = 1.0;
     char uplo = 'U';
     int64_t ku = 1;
-    if IS_DICT(params) {
-        alpha = get_double_value(params, "alpha", 1.0);
-        beta = get_double_value(params, "beta", 1.0);
-        uplo = toupper((unsigned char)get_char_value(params, "uplo", 'U'));
-        ku = get_int_value(params, "ku", 1);
-    } else {
-        printf("using default values alpha=%f,beta=%f,uplo=%c,ku=%ld\n",alpha,beta,uplo,ku);
-    }
+    PARSE_OPTS(params, {"alpha",'f',&alpha}, {"beta",'f',&beta}, {"uplo",'c',&uplo}, {"ku",'j',&ku})
+    CHECK_CHOICE(uplo, "UL", "uplo")
+    P(ku < 0, krr("invalid ku"))
 
     int64_t n = x_vec->n;
     int64_t ldab = ku + 1;
     int64_t incx = 1, incy = 1;
+
+    P(matr->n < n || kK(matr)[0]->n < n, krr("dimension mismatch"))
+    P(y_vec->n < n, krr("y length"))
 
     double* ab_arr = malloc(ldab * n * sizeof(double));
     double* x_arr = k_to_double_array(x_vec);
@@ -611,16 +587,14 @@ ZK z_dspmv(K matr, K x_vec, K y_vec, K params) {
     double alpha = 1.0;
     double beta = 1.0;
     char uplo = 'U';
-    if IS_DICT(params) {
-        alpha = get_double_value(params, "alpha", 1.0);
-        beta = get_double_value(params, "beta", 1.0);
-        uplo = toupper((unsigned char)get_char_value(params, "uplo", 'U'));
-    } else {
-        printf("using default values alpha=%f,beta=%f,uplo=%c\n",alpha,beta,uplo);
-    }
+    PARSE_OPTS(params, {"alpha",'f',&alpha}, {"beta",'f',&beta}, {"uplo",'c',&uplo})
+    CHECK_CHOICE(uplo, "UL", "uplo")
 
     int64_t n = x_vec->n;
     int64_t incx = 1, incy = 1;
+
+    P(matr->n < n * (n + 1) / 2, krr("matr length"))
+    P(y_vec->n < n, krr("y length"))
 
     double* ap_arr = k_to_double_array(matr);
     double* x_arr = k_to_double_array(x_vec);
@@ -640,6 +614,7 @@ ZK z_dspmv(K matr, K x_vec, K y_vec, K params) {
 // Triangular matrix-vector multiplication
 ZK z_dtrmv(K matr, K x_vec, K params) {
     CHECK_FLOAT_MATRIX(matr)
+    CHECK_SQUARE(matr)
     CHECK_FLOAT_ARRAY(x_vec)
     CHECK_DICT_OR_NULL(params)
     CHECK_DICT_WITH_SYM_KEYS(params)
@@ -648,13 +623,10 @@ ZK z_dtrmv(K matr, K x_vec, K params) {
     char trans = 'N';
     char diag  = 'N';
 
-    if IS_DICT(params) {
-        uplo = get_char_value(params, "uplo", 'U');
-        trans = get_char_value(params, "trans", 'N');
-        diag = get_char_value(params, "diag", 'N');
-    } else {
-        printf("using default values uplo=%c,trans=%c,diag=%c\n",uplo,trans,diag);
-    }
+    PARSE_OPTS(params, {"uplo",'c',&uplo}, {"trans",'c',&trans}, {"diag",'c',&diag})
+    CHECK_CHOICE(uplo, "UL", "uplo")
+    CHECK_TRANS(trans, "trans")
+    CHECK_CHOICE(diag, "NU", "diag")
 
     int64_t n = matr->n;
     int64_t incx = 1;
@@ -669,7 +641,6 @@ ZK z_dtrmv(K matr, K x_vec, K params) {
 
     double* a_arr_transposed = transpose_matrix(a_arr, n, n);
     if (!a_arr_transposed) {
-        printf("Error: Failed to transpose matrix\n");
         free(a_arr); free(x_arr);
         return krr("memory");
     }
@@ -742,14 +713,9 @@ ZK z_dgemm(K A, K B, K C, K params) {
     double beta = 1.0;
     char transA = 'N';
     char transB = 'N';
-    if IS_DICT(params) {
-        alpha = get_double_value(params, "alpha", 1.0);
-        beta = get_double_value(params, "beta", 1.0);
-        transA = get_char_value(params, "transA", 'N');
-        transB = get_char_value(params, "transB", 'N');
-    } else {
-        printf("using default values alpha=%f,beta=%f,transA=%c,transB=%c\n",alpha,beta,transA,transB);
-    }
+    PARSE_OPTS(params, {"alpha",'f',&alpha}, {"beta",'f',&beta}, {"transA",'c',&transA}, {"transB",'c',&transB})
+    CHECK_TRANS(transA, "transA")
+    CHECK_TRANS(transB, "transB")
 
     int64_t m_A = A->n;
     int64_t n_A = kK(A)[0]->n;
@@ -795,14 +761,9 @@ ZK z_dsymm(K A, K B, K C, K params) {
     double beta = 1.0;
     char side = 'L';
     char uplo = 'U';
-    if IS_DICT(params) {
-        alpha = get_double_value(params, "alpha", 1.0);
-        beta = get_double_value(params, "beta", 1.0);
-        side = get_char_value(params, "side", 'L');
-        uplo = get_char_value(params, "uplo", 'U');
-    } else {
-        printf("using default values alpha=%f,beta=%f,side=%c,uplo=%c\n",alpha,beta,side,uplo);
-    }
+    PARSE_OPTS(params, {"alpha",'f',&alpha}, {"beta",'f',&beta}, {"side",'c',&side}, {"uplo",'c',&uplo})
+    CHECK_CHOICE(side, "LR", "side")
+    CHECK_CHOICE(uplo, "UL", "uplo")
 
     int64_t m_A = A->n;
     int64_t n_A = kK(A)[0]->n;
@@ -815,8 +776,6 @@ ZK z_dsymm(K A, K B, K C, K params) {
         if (m_A != n_A || m_A != m_B || n_B != n_C) return krr("dimension mismatch");
     } else if (side == 'R') {
         if (m_A != n_A || n_A != n_B || m_B != m_C) return krr("dimension mismatch");
-    } else {
-        return krr("invalid_side");
     }
 
     double* A_arr = k_to_double_array_column(A);
@@ -850,14 +809,9 @@ ZK z_dsyrk(K A, K C, K params) {
     double beta = 1.0;
     char uplo = 'U';
     char trans = 'N';
-    if IS_DICT(params) {
-        alpha = get_double_value(params, "alpha", 1.0);
-        beta = get_double_value(params, "beta", 1.0);
-        uplo = get_char_value(params, "uplo", 'U');
-        trans = get_char_value(params, "trans", 'N');
-    } else {
-        printf("using default values alpha=%f,beta=%f,uplo=%c,trans=%c\n",alpha,beta,uplo,trans);
-    }
+    PARSE_OPTS(params, {"alpha",'f',&alpha}, {"beta",'f',&beta}, {"uplo",'c',&uplo}, {"trans",'c',&trans})
+    CHECK_CHOICE(uplo, "UL", "uplo")
+    CHECK_TRANS(trans, "trans")
 
     int64_t m_A = A->n;
     int64_t n_A = kK(A)[0]->n;
@@ -868,8 +822,6 @@ ZK z_dsyrk(K A, K C, K params) {
         if (m_C != n_C || m_C != m_A) return krr("dimension mismatch");
     } else if (trans == 'T') {
         if (m_C != n_C || m_C != n_A) return krr("dimension mismatch");
-    } else {
-        return krr("invalid_trans");
     }
 
     double* A_arr = k_to_double_array_column(A);
@@ -903,14 +855,9 @@ ZK z_dsyr2k(K A, K B, K C, K params) {
     double beta = 1.0;
     char uplo = 'U';
     char trans = 'N';
-    if IS_DICT(params) {
-        alpha = get_double_value(params, "alpha", 1.0);
-        beta = get_double_value(params, "beta", 1.0);
-        uplo = get_char_value(params, "uplo", 'U');
-        trans = get_char_value(params, "trans", 'N');
-    } else {
-        printf("using default values alpha=%f,beta=%f,uplo=%c,trans=%c\n",alpha,beta,uplo,trans);
-    }
+    PARSE_OPTS(params, {"alpha",'f',&alpha}, {"beta",'f',&beta}, {"uplo",'c',&uplo}, {"trans",'c',&trans})
+    CHECK_CHOICE(uplo, "UL", "uplo")
+    CHECK_TRANS(trans, "trans")
 
     int64_t m_A = A->n;
     int64_t n_A = kK(A)[0]->n;
@@ -923,8 +870,6 @@ ZK z_dsyr2k(K A, K B, K C, K params) {
         if (m_A != m_B || n_A != n_B || m_C != n_C || m_C != m_A) return krr("dimension mismatch");
     } else if (trans == 'T') {
         if (m_A != m_B || n_A != n_B || m_C != n_C || m_C != n_A) return krr("dimension mismatch");
-    } else {
-        return krr("invalid_trans");
     }
 
     double* A_arr = k_to_double_array_column(A);
@@ -960,15 +905,11 @@ ZK z_dtrmm(K A, K B, K params) {
     char uplo = 'U';
     char transA = 'N';
     char diag = 'N';
-    if IS_DICT(params) {
-        alpha = get_double_value(params, "alpha", 1.0);
-        side = get_char_value(params, "side", 'L');
-        uplo = get_char_value(params, "uplo", 'U');
-        transA = get_char_value(params, "transA", 'N');
-        diag = get_char_value(params, "diag", 'N');
-    } else {
-        printf("using default values alpha=%f,side=%c,uplo=%c,transA=%c,diag=%c\n",alpha,side,uplo,transA,diag);
-    }
+    PARSE_OPTS(params, {"alpha",'f',&alpha}, {"side",'c',&side}, {"uplo",'c',&uplo}, {"transA",'c',&transA}, {"diag",'c',&diag})
+    CHECK_CHOICE(side, "LR", "side")
+    CHECK_CHOICE(uplo, "UL", "uplo")
+    CHECK_TRANS(transA, "transA")
+    CHECK_CHOICE(diag, "NU", "diag")
 
     int64_t m_A = A->n;
     int64_t n_A = kK(A)[0]->n;
@@ -979,8 +920,6 @@ ZK z_dtrmm(K A, K B, K params) {
         if (m_A != n_A || m_A != m_B) return krr("dimension mismatch");
     } else if (side == 'R') {
         if (m_A != n_A || m_A != n_B) return krr("dimension mismatch");
-    } else {
-        return krr("invalid_side");
     }
 
     double* A_arr = k_to_double_array_column(A);
@@ -1013,15 +952,11 @@ ZK z_dtrsm(K A, K B, K params) {
     char uplo = 'U';
     char transA = 'N';
     char diag = 'N';
-    if IS_DICT(params) {
-        alpha = get_double_value(params, "alpha", 1.0);
-        side = get_char_value(params, "side", 'L');
-        uplo = get_char_value(params, "uplo", 'U');
-        transA = get_char_value(params, "transA", 'N');
-        diag = get_char_value(params, "diag", 'N');
-    } else {
-        printf("using default values alpha=%f,side=%c,uplo=%c,transA=%c,diag=%c\n",alpha,side,uplo,transA,diag);
-    }
+    PARSE_OPTS(params, {"alpha",'f',&alpha}, {"side",'c',&side}, {"uplo",'c',&uplo}, {"transA",'c',&transA}, {"diag",'c',&diag})
+    CHECK_CHOICE(side, "LR", "side")
+    CHECK_CHOICE(uplo, "UL", "uplo")
+    CHECK_TRANS(transA, "transA")
+    CHECK_CHOICE(diag, "NU", "diag")
 
     int64_t m_A = A->n;
     int64_t n_A = kK(A)[0]->n;
@@ -1032,8 +967,6 @@ ZK z_dtrsm(K A, K B, K params) {
         if (m_A != n_A || m_A != m_B) return krr("dimension mismatch");
     } else if (side == 'R') {
         if (m_A != n_A || m_A != n_B) return krr("dimension mismatch");
-    } else {
-        return krr("invalid_side");
     }
 
     double* A_arr = k_to_double_array_column(A);

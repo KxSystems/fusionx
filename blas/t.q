@@ -155,9 +155,9 @@ t)all abs[result - expected] < tol
 
 // dgemv - parameter check
 m:5;n:10;A:(m;n)#(m*n)?1.
-t)"x length"~.[blas.dgemv;(A;m?1.;n#0f;`alpha`beta`trans!(1;1;"N"));::]
-t)"y length"~.[blas.dgemv;(A;m?1.;n#0f;`alpha`beta`trans!(1;1;"T"));::]
-t)"trans value"~.[blas.dgemv;(A;n?1.;m#0f;`alpha`beta`trans!(1;1;"X"));::]
+t)"x length"~.[blas.dgemv;(A;m?1.;n#0f;`alpha`beta`trans!(1f;1f;"N"));::]
+t)"y length"~.[blas.dgemv;(A;m?1.;(n-1)#0f;`alpha`beta`trans!(1f;1f;"T"));::]
+t)"invalid trans"~.[blas.dgemv;(A;n?1.;m#0f;`alpha`beta`trans!(1f;1f;"X"));::]
 
 // Test dgbmv
 n: 2
@@ -253,7 +253,7 @@ t)expected ~ result
 n: 2
 matr: (n,n) # 1.0 2.0 0.0 4.0        / Upper triangular matrix [[1,2],[0,4]]
 x: n#1.0 2.0                      / [1,2]
-params: `uplo`trans`diag`dummy! ("U"; "N"; "N"; 0.1)  / Upper triangular, no transpose, non-unit diagonal
+params: `uplo`trans`diag! ("U"; "N"; "N")  / Upper triangular, no transpose, non-unit diagonal
 / Expected calculation:
 / matr mmu x = [1*1 + 2*2, 0*1 + 4*2]
 step1: sum each matr *\: x          / A * x
@@ -390,3 +390,48 @@ expected:solveTrsm[A;B];
 params: `alpha`side`uplo`transA`diag!((alpha; side; uplo; transA; diag))
 result: blas.dtrsm[A; B; params]
 t)expected ~ result
+
+
+// ERROR HANDLING
+
+e:{@[x;y;{(`$"err";x)}]}    / trap: (`err;message) on error
+err:{(`$"err";x)}
+ea:{.[x;y;{(`$"err";x)}]}   / trap a call with an argument list
+
+A:2 2#1 2 3 4f; B:2 2#5 6 7 8f; C:2 2#0 0 0 0f
+
+/ options of the wrong type are errors, not silently ignored
+t)err["alpha type not -9h"]~e[blas.dgemm[A;B;C;];([alpha:2])]
+t)err["alpha type not -9h"]~e[blas.dgemm[A;B;C;];`alpha`beta!(2i;1f)]
+t)err["beta type not -9h"]~e[blas.dgemm[A;B;C;];`alpha`beta!(1f;1)]
+t)err["transA type not -10h"]~e[blas.dgemm[A;B;C;];`alpha`transA!(1f;`T)]
+t)err["kl type not -7h"]~e[blas.dgbmv[A;1 2f;1 2f;];`kl`ku!(1f;1)]
+/ unknown and duplicate options are errors
+t)err["unknown option `alhpa"]~e[blas.dgemm[A;B;C;];([alhpa:2f])]
+t)err["unknown option `"]~e[blas.dgemm[A;B;C;];``transA!((::);"T")]
+t)err["duplicate option `alpha"]~e[blas.dgemm[A;B;C;];`alpha`alpha!2 3f]
+/ invalid option values
+t)err["invalid transA"]~e[blas.dgemm[A;B;C;];([transA:"X"])]
+t)err["invalid uplo"]~e[blas.dsymm[A;B;C;];([uplo:"X"])]
+t)err["invalid side"]~e[blas.dsymm[A;B;C;];([side:"X"])]
+t)err["invalid diag"]~e[blas.dtrmm[A;B;];([diag:"X"])]
+t)err["invalid trans"]~e[blas.dsyrk[A;C;];([trans:"X"])]
+t)err["invalid ku"]~e[blas.dsbmv[A;1 2f;1 2f;];(enlist`ku)!enlist -1]
+/ valid options: typed or mixed lists, atoms, lower case, null and ::
+t)(blas.dgemm[A;B;C;([alpha:2f])])~blas.dgemm[A;B;C;`alpha`beta!(2f;1f)]
+t)(blas.dgemm[A;B;C;`alpha`transA!(2f;"T")])~blas.dgemm[A;B;C;`alpha`transA!(2f;"t")]
+t)(blas.dgemm[A;B;C;`alpha`transA!(2f;"T")])~blas.dgemm[A;B;C;`alpha`transA!(2f;"C")]
+t)err["params keys type is not 11h"]~e[blas.dgemm[A;B;C;];()!()]
+t)(blas.dgemm[A;B;C;::])~blas.dgemm[A;B;C;([alpha:1f;beta:1f])]
+/ transA T / dimension mismatch is detected for every transpose option
+t)err["dimension mismatch"]~e[blas.dgemm[A;B;3 2#0f;];::]
+t)err["dimension mismatch"]~e[blas.dgemm[A;B;3 2#0f;];([transA:"C"])]
+/ vectors of different lengths
+t)err["x_vec and y_vec are not the same length"]~ea[blas.daxpy;(1 2 3f;1 2f;2f)]
+t)err["x_vec and y_vec are not the same length"]~ea[blas.ddot;(1 2 3f;1 2f)]
+t)err["x_vec and y_vec are not the same length"]~ea[blas.dcopy;(1 2 3f;1 2f)]
+/ malformed matrices
+t)err["A rows are not all the same length"]~e[blas.dgemm[(1 2f;1 2 3f);B;C;];::]
+t)err["A is empty"]~e[blas.dgemm[();B;C;];::]
+t)err["matr is not square"]~e[blas.dsymv[2 3#1f;1 2f;1 2f;];::]
+t)err["matr is not square"]~e[blas.dtrmv[2 3#1f;1 2f;];::]

@@ -262,6 +262,29 @@ q).blas.idamax[1 -5 3 2f]
 1i
 ```
 
+## The `params` dictionary
+
+Level 2 and 3 functions that take a `params` argument accept `::` (all defaults) or a dictionary with symbol keys. Keys that are absent take their default; keys that are present are validated:
+
+| Key | Type | Valid values | Default |
+|---|---|---|---|
+| `alpha`, `beta` | float atom (-9h) | any | `1f` |
+| `trans`, `transA`, `transB` | char atom (-10h) | `N`, `T`, `C` (`C` is the same as `T` for real data) | `N` |
+| `uplo` | char atom | `U`, `L` | `U` |
+| `side` | char atom | `L`, `R` | `L` |
+| `diag` | char atom | `N`, `U` | `N` |
+| `kl`, `ku` | long atom (-7h), ≥ 0 | | `1` |
+
+Character options are not case sensitive. A value of the wrong type, an unknown key or a repeated key signals an error rather than being ignored. In particular, `alpha` and `beta` must be floats:
+
+```q
+q).blas.dgemm[A;B;C;([alpha:2])]
+'alpha type not -9h
+q).blas.dgemm[A;B;C;([alpha:2f])]   / ok
+q).blas.dgemm[A;B;C;([alhpa:2f])]
+'unknown option `alhpa
+```
+
 ## Level 2 BLAS Functions
 
 Level 2 BLAS functions perform matrix-vector operations.
@@ -631,9 +654,14 @@ q).blas.dtrsm[A; B; `alpha`side`uplo`transA`diag!(1.0; "L"; "U"; "N"; "N")]
 
 ## Error Handling
 
-Common errors and their meanings:
+Errors are signalled as q errors. Common errors and their meanings:
 
--  `'type` - Incorrect argument type (expected float vector/matrix)
-- `'length` - Vector/matrix dimension mismatch
+- `'type` - Incorrect argument type (expected float vector/matrix)
+- `'<arg> type not <n>h` - Wrong type for argument or `params` option, e.g. `'alpha type not -9h`
+- `'<arg> and <arg> are not the same length` - Vector arguments differ in length
+- `'x length`, `'y length` - Vector too short for the matrix dimensions
 - `'dimension mismatch` - Matrix dimensions incompatible for operation
+- `'<arg> is empty`, `'<arg> rows are not all the same length`, `'<arg> is not square` - Malformed matrix argument
+- `'invalid <option>` - A `params` option value is not valid, e.g. `'invalid trans`
+- `'unknown option `key` / `'duplicate option `key` - Unrecognised or repeated `params` key
 - `'memory` - Memory allocation failed

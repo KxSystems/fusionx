@@ -1,7 +1,7 @@
 name: q-kx-fusionx
 description: >-
   The fusionx module makes it easy to use native libraries, providing pre-built wrappers.
-homepage: https://github.com/KxSystems/fusionx
+homepage: https://code.kx.com/kdb-x/modules/fusionx.html
 namespace: kx.fusion
 
 source:
